@@ -1,6 +1,6 @@
-import type { EngineInterface, Register, SessionCost, SessionRateLimit, Timer } from 'claude-code'
+import type { EngineInterface, Register, RenderSurface, SessionCost, SessionRateLimit, Timer } from 'claude-code'
 import { atom, memberOf, read, update } from 'claude-code'
-import type { Req, Took } from '../types'
+import type { Limit, Req, Took } from '../types'
 
 const WINDOWS: Record<string, { label: string; ms: number }> = {
   five_hour: { label: '5h', ms: 5 * 3_600_000 },
@@ -22,6 +22,8 @@ const RUNNING = new Set(['pending', 'running', 'waiting'])
 const PENDING_TTL_MS = 60_000
 
 const REQ = atom({ plugin: 'usage-status', key: 'req' } as const, null, { shape: 'req-v2' })
+// What the graphical row draws; stays empty without `graphicalBars`.
+const LIMITS = atom({ plugin: 'usage-status', key: 'limits' } as const, [], { shape: 'limits-v1' })
 const TOOK = { plugin: 'usage-status', key: 'took' } as const
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -124,6 +126,41 @@ export const formatStatus = (
   if (cost) parts.push(`$${cost.usd.toFixed(2)}`)
   return parts.length > 0 ? parts.join(GROUPS) : undefined
 }
+
+// Midtones that hold up on light and dark: an SVG image can't read the surface's theme.
+const USED = '#3987e5'
+const AHEAD = '#e0632f'
+const PACE = '#8c8c8c'
+const SVG_WIDTH = 140
+const SVG_HEIGHT = 14
+const TRACK = { y: 4, height: 6 }
+
+export const limitsOf = (rateLimits: SessionRateLimit[], now: number, always7d = false): Limit[] =>
+  rateLimits.filter(l => l.kind in WINDOWS).map(l => {
+    const { label, elapsed } = paceOf(l, now, always7d)
+    const used = Math.min(Math.max(l.percentUsed / 100, 0), 1)
+    return elapsed === undefined ? { label, used } : { label, used, pace: Math.min(Math.max(elapsed, 0), 1) }
+  })
+
+// The use up to the pace, the use ahead of it in a second color, and a line at the pace.
+export const usageSvg = ({ used, pace }: Limit): string => {
+  const x = (share: number) => Number((share * SVG_WIDTH).toFixed(2))
+  const rect = (from: number, to: number, color: string, opacity = 1) =>
+    to > from
+      ? `<rect x="${x(from)}" y="${TRACK.y}" width="${x(to - from)}" height="${TRACK.height}" fill="${color}" fill-opacity="${opacity}"/>`
+      : ''
+  const even = Math.min(used, pace ?? 1)
+  const line = pace === undefined
+    ? ''
+    : `<rect x="${Math.min(Math.max(x(pace) - 1, 0), SVG_WIDTH - 2)}" y="0" width="2" height="${SVG_HEIGHT}" rx="1" fill="${PACE}"/>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${SVG_WIDTH}" height="${SVG_HEIGHT}" viewBox="0 0 ${SVG_WIDTH} ${SVG_HEIGHT}">` +
+    `<clipPath id="c"><rect x="0" y="${TRACK.y}" width="${SVG_WIDTH}" height="${TRACK.height}" rx="${TRACK.height / 2}"/></clipPath>` +
+    `<g clip-path="url(#c)">${rect(0, 1, USED, 0.25)}${rect(0, even, USED)}${rect(even, used, AHEAD)}</g>${line}</svg>`
+}
+
+const percent = (share: number) => `${Math.round(share * 100)}%`
+
+const isGraphical = (surface: RenderSurface) => surface === 'vscode' || surface === 'desktop'
 
 export const formatTimer = (req: Req | null, lastMs: number | undefined, now: number) => {
   if (req) return `⏱ ${fmtDuration(now - req.t0)}${req.mainOpen.length === 0 && req.tasks.length > 0 ? ' bg' : ''}`
@@ -260,21 +297,37 @@ const prune = async ($: EngineInterface) => {
   for (const { k } of dated.slice(0, dated.length - KEEP_DURATIONS)) await $.store.delete(k)
 }
 
-const refreshUsage = async ($: EngineInterface, always7d: boolean) => {
-  const { rateLimits, cost } = await $.session.usage()
-  usageText = formatStatus(rateLimits, cost, await $.clock.now(), always7d)
+type Options = { always7d: boolean; graphicalBars: boolean }
+
+const showUsage = async (
+  $: EngineInterface,
+  rateLimits: SessionRateLimit[],
+  cost: SessionCost | undefined,
+  { always7d, graphicalBars }: Options,
+) => {
+  const now = await $.clock.now()
+  // The status text is one for all surfaces, so it gives up the limits only when each of them draws the row.
+  const surfaces = graphicalBars ? await $.session.surfaces() : []
+  const isRowEnough = surfaces.length > 0 && surfaces.every(isGraphical)
+  usageText = formatStatus(isRowEnough ? [] : rateLimits, cost, now, always7d)
+  if (graphicalBars) await update($, LIMITS, () => limitsOf(rateLimits, now, always7d))
   await paint($)
 }
 
-export const register: Register = (on, options) => {
-  const always7d = options.always7d === true
+const refreshUsage = async ($: EngineInterface, options: Options) => {
+  const { rateLimits, cost } = await $.session.usage()
+  await showUsage($, rateLimits, cost, options)
+}
+
+export const register: Register = (on, config) => {
+  const options: Options = { always7d: config.always7d === true, graphicalBars: config.graphicalBars === true }
 
   on('session.start', async ($, e, next) => {
     await quietly(async () => {
-      await refreshUsage($, always7d)
+      await refreshUsage($, options)
       // session.measure doesn't fire while idle, so the pace markers need their own tick.
       usageTimer?.cancel()
-      usageTimer = $.clock.every(60_000, () => void refreshUsage($, always7d))
+      usageTimer = $.clock.every(60_000, () => void refreshUsage($, options))
       if (await read($, REQ)) {
         startTicker($)
         scheduleSettle($)
@@ -295,10 +348,46 @@ export const register: Register = (on, options) => {
   })
 
   on('session.measure', async ($, e, next) => {
-    usageText = formatStatus(e.rateLimits, e.cost, await $.clock.now(), always7d)
-    await paint($)
+    await showUsage($, e.rateLimits, e.cost, options)
     return next(e)
   })
+
+  if (options.graphicalBars) {
+    on('session.attach', async ($, e, next) => {
+      const result = await next(e)
+      await quietly(() => refreshUsage($, options))
+      return result
+    })
+
+    on('session.detach', async ($, e, next) => {
+      const result = await next(e)
+      if (e.reason !== 'end') await quietly(() => refreshUsage($, options))
+      return result
+    })
+
+    on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+      if ((e.surface !== 'vscode' && e.surface !== 'desktop') || e.props.hasSurvey) return next(e)
+      const limits = await read($, LIMITS)
+      if (limits.length === 0) return next(e)
+      const { Box, Svg, Text } = $.ui.resolve(e)
+      return (
+        <Box columnGap={3} flexWrap="wrap">
+          {limits.map(l => (
+            <Box gap={1} alignItems="center">
+              <Text dimColor size="footnote">{l.label}</Text>
+              <Svg
+                source={usageSvg(l)}
+                alt={`${l.label} limit: ${percent(l.used)} used${l.pace === undefined ? '' : `, even pace ${percent(l.pace)}`}`}
+                width={SVG_WIDTH}
+                height={SVG_HEIGHT}
+              />
+              <Text dimColor size="footnote" tabular>{percent(l.used)}</Text>
+            </Box>
+          ))}
+        </Box>
+      )
+    })
+  }
 
   // Recorded before next(e): the prompt's row and its turn start inside it.
   on('prompt.submit', async ($, e, next) => {

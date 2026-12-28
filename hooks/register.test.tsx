@@ -1,6 +1,6 @@
-import type { On } from 'claude-code'
+import type { On, RenderSurface } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { fmtDuration, formatStatus, isWeekend, paceOf, usageBar } from './register'
+import { fmtDuration, formatStatus, isWeekend, paceOf, usageBar, usageSvg } from './register'
 
 const NOW = Date.parse('2026-10-27T10:34:00Z')
 const LIMITS = [
@@ -24,7 +24,7 @@ const done = (turnId: string, reason: 'answer' | 'aborted' = 'answer') =>
   ({ answer: '', durationMs: 0, isAborted: reason === 'aborted', turnId, reason }) as const
 
 // As the engine does, the prompt's row is stored and its turn started inside prompt.submit's next(e).
-const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits: typeof LIMITS = []) => {
+const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits: typeof LIMITS = [], surfaces: RenderSurface[] = []) => {
   const clock = mock.clock(on, { now: NOW })
   mock.store(on, stored)
   mock.session(on)
@@ -37,6 +37,8 @@ const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits
   on('fs.write', () => ({ value: undefined }))
   on('agent.list', () => ({ value: [] }))
   on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits, cost: { usd: 0 } } }))
+  on('session.surfaces', () => ({ value: surfaces }))
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', async (_, e) => {
     const t = turn
@@ -158,6 +160,63 @@ for (const [options, label] of [[{}, '5d'], [{ always7d: true }, '7d']] as const
     expect(last()).toMatch(new RegExp(` · ${label} `))
   })
 }
+
+const rects = (svg: string) =>
+  [...svg.matchAll(/<rect x="([\d.]+)" y="\d+" width="([\d.]+)" height="\d+"(?: rx="1")? fill="(#\w+)"/g)]
+    .map(m => [Number(m[1]), Number(m[2]), m[3]])
+
+test('the graphical bar puts the pace line and the use ahead of it at their exact place', () => {
+  expect(rects(usageSvg({ label: '5h', used: 0.5, pace: 0.4 }))).toEqual([
+    [0, 140, '#3987e5'], [0, 56, '#3987e5'], [56, 14, '#e0632f'], [55, 2, '#8c8c8c'],
+  ])
+  expect(rects(usageSvg({ label: '5h', used: 0.2, pace: 0.43 }))).toEqual([
+    [0, 140, '#3987e5'], [0, 28, '#3987e5'], [59.2, 2, '#8c8c8c'],
+  ])
+  expect(rects(usageSvg({ label: '5h', used: 0 }))).toEqual([[0, 140, '#3987e5']])
+  expect(rects(usageSvg({ label: '5h', used: 1, pace: 1 })).at(-1)).toEqual([138, 2, '#8c8c8c'])
+})
+
+const BAND = { plugin: 'usage-status', component: 'AbovePrompt' } as const
+const drawBand = async ($: any, surface: RenderSurface) => {
+  const ui = await $.ui.mount({
+    ...BAND, surface, props: { hasSurvey: false, isCollapsed: false, isWorking: false, bodyColumns: 80, view: {} },
+  })
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: { text: string }) => t.text)
+  const svgs = surface === 'terminal' ? [] : (await ui.findAll({ type: 'Svg' })).map((s: any) => s.props.alt)
+  await ui.unmount()
+  return { texts, svgs }
+}
+
+for (const surface of ['vscode', 'desktop'] as const) {
+  test(`graphicalBars moves the limits to a row above the prompt on ${surface}`, { options: { graphicalBars: true } }, async ($, on) => {
+    const { last } = engine($, on, {}, LIMITS, [surface])
+    await $.session.start(START)
+    expect(last()).toBe('$0.00')
+    expect(await drawBand($, surface)).toEqual({
+      // The last is the stand-in engine's own row.
+      texts: ['5h', '42%', '5d', '18%', 'AbovePrompt'],
+      svgs: ['5h limit: 42% used, even pace 31%', expect.stringMatching(/^5d limit: 18% used, even pace \d+%$/)],
+    })
+  })
+}
+
+test('graphicalBars keeps the limits in the text while a terminal is attached', { options: { graphicalBars: true } }, async ($, on) => {
+  const surfaces: RenderSurface[] = ['vscode']
+  const { last } = engine($, on, {}, LIMITS, surfaces)
+  await $.session.start(START)
+  expect(last()).toBe('$0.00')
+  surfaces.unshift('terminal')
+  await $.session.attach({ surface: 'terminal', clientId: 'c' })
+  expect(last()).toMatch(/^5h /)
+  expect((await drawBand($, 'terminal')).texts).toEqual(['AbovePrompt'])
+})
+
+test('without graphicalBars nothing is drawn above the prompt', async ($, on) => {
+  const { last } = engine($, on, {}, LIMITS, ['vscode'])
+  await $.session.start(START)
+  expect(last()).toMatch(/^5h /)
+  expect((await drawBand($, 'vscode')).texts).toEqual(['AbovePrompt'])
+})
 
 test('the weekend runs from Friday 17:00 to Monday 00:00', () => {
   expect(isWeekend(at(2026, 11, 13, 16, 59))).toBe(false)
