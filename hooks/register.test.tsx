@@ -24,7 +24,7 @@ const done = (turnId: string, reason: 'answer' | 'aborted' = 'answer') =>
   ({ answer: '', durationMs: 0, isAborted: reason === 'aborted', turnId, reason }) as const
 
 // As the engine does, the prompt's row is stored and its turn started inside prompt.submit's next(e).
-const engine = ($: any, on: On, stored: Record<string, unknown> = {}) => {
+const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits: typeof LIMITS = []) => {
   const clock = mock.clock(on, { now: NOW })
   mock.store(on, stored)
   mock.session(on)
@@ -36,7 +36,7 @@ const engine = ($: any, on: On, stored: Record<string, unknown> = {}) => {
   on('ui.status', (_, e) => (status.push(e.text), { value: undefined }))
   on('fs.write', () => ({ value: undefined }))
   on('agent.list', () => ({ value: [] }))
-  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits: [], cost: { usd: 0 } } }))
+  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits, cost: { usd: 0 } } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', async (_, e) => {
     const t = turn
@@ -121,6 +121,20 @@ test('a worked weekend shows the calendar 7d pace', () => {
   expect(week(at(2026, 11, 14, 10), at(2026, 11, 13, 17))).toEqual({ label: '7d', elapsed: 1 - 17 / 168 })
   expect(week(at(2026, 11, 11, 18), at(2026, 11, 7, 12))).toEqual({ label: '7d', elapsed: 1 - (4 * 24 + 6) / 168 })
 })
+
+test('always7d keeps the calendar 7d pace on weekdays', () => {
+  const limit = { kind: 'seven_day', percentUsed: 30, resetsAt: new Date(at(2026, 11, 14, 12)).toISOString() }
+  expect(paceOf(limit, WED_NOON, true)).toEqual({ label: '7d', elapsed: 1 - 3 / 7 })
+  expect(formatStatus([limit], undefined, WED_NOON, true)).toBe('7d ███░░░┊░░░░ 30%')
+})
+
+for (const [options, label] of [[{}, '5d'], [{ always7d: true }, '7d']] as const) {
+  test(`the status line shows ${label} on a weekday with ${JSON.stringify(options)}`, { options }, async ($, on) => {
+    const { last } = engine($, on, {}, LIMITS)
+    await $.session.start(START)
+    expect(last()).toMatch(new RegExp(` · ${label} `))
+  })
+}
 
 test('the weekend runs from Friday 17:00 to Monday 00:00', () => {
   expect(isWeekend(at(2026, 11, 13, 16, 59))).toBe(false)

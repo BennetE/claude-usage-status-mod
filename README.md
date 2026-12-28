@@ -6,7 +6,7 @@ A Claude Code mod for the status line:
 - the 5h and 7d plan limits as bars, with a `┊` marker where even use of the window would be by now
 - the session cost
 
-On weekdays (Mon 00:00 – Fri 17:00, local time) the 7d limit is shown as `5d` and paced over the working time in its window, weekends left out. On a worked weekend it shows `7d`, paced over the whole week.
+On weekdays (Mon 00:00 – Fri 17:00, local time) the 7d limit is shown as `5d` and paced over the working time in its window, weekends left out. On a worked weekend it shows `7d`, paced over the whole week. To always show `7d`, see [Options](#options).
 
 ```
 ⏱ 1m12s  │  5h ███┊█▎░░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40
@@ -27,6 +27,22 @@ claude plugin install usage-status --marketplace BennetE/claude-usage-status-mod
 ```
 
 Needs a Claude Code version with hooks modules (mods), and `python3` on the PATH for the Stop hook.
+
+## Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `always7d` | `false` | Always show the 7d limit as `7d`, paced over the whole week, on weekdays too |
+
+Set it in the `/config` menu, or in `~/.claude/settings.json`:
+
+```json
+{
+  "pluginConfigs": {
+    "usage-status@claude-usage-status-mod": { "options": { "always7d": true } }
+  }
+}
+```
 
 ## Update
 

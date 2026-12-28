@@ -78,12 +78,16 @@ const workTime = (from: number, to: number) => {
   return total
 }
 
-// On weekdays the 7d limit is paced over its Mon–Fri time as 5d; on a worked weekend over the whole week.
-export const paceOf = (limit: SessionRateLimit, now: number): { label: string; elapsed: number | undefined } => {
+// On weekdays the 7d limit is paced over its Mon–Fri time as 5d; on a worked weekend, or with `always7d`, over the whole week.
+export const paceOf = (
+  limit: SessionRateLimit,
+  now: number,
+  always7d = false,
+): { label: string; elapsed: number | undefined } => {
   const { label, ms } = WINDOWS[limit.kind]!
   const reset = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
   if (Number.isNaN(reset)) return { label, elapsed: undefined }
-  if (limit.kind === 'seven_day' && !isWeekend(now)) {
+  if (limit.kind === 'seven_day' && !always7d && !isWeekend(now)) {
     const start = reset - ms
     return { label: '5d', elapsed: workTime(start, now) / workTime(start, reset) }
   }
@@ -94,13 +98,14 @@ export const formatStatus = (
   rateLimits: SessionRateLimit[],
   cost: SessionCost | undefined,
   now: number,
+  always7d = false,
 ): string | undefined => {
   const parts: string[] = []
   const limits = rateLimits.filter(l => l.kind in WINDOWS)
   if (limits.length > 0) {
     parts.push(limits
       .map(l => {
-        const { label, elapsed } = paceOf(l, now)
+        const { label, elapsed } = paceOf(l, now, always7d)
         return `${label} ${usageBar(l.percentUsed, elapsed)} ${Math.round(l.percentUsed)}%`
       })
       .join(' · '))
@@ -244,19 +249,21 @@ const prune = async ($: EngineInterface) => {
   for (const { k } of dated.slice(0, dated.length - KEEP_DURATIONS)) await $.store.delete(k)
 }
 
-const refreshUsage = async ($: EngineInterface) => {
+const refreshUsage = async ($: EngineInterface, always7d: boolean) => {
   const { rateLimits, cost } = await $.session.usage()
-  usageText = formatStatus(rateLimits, cost, await $.clock.now())
+  usageText = formatStatus(rateLimits, cost, await $.clock.now(), always7d)
   await paint($)
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  const always7d = options.always7d === true
+
   on('session.start', async ($, e, next) => {
     await quietly(async () => {
-      await refreshUsage($)
+      await refreshUsage($, always7d)
       // session.measure doesn't fire while idle, so the pace markers need their own tick.
       usageTimer?.cancel()
-      usageTimer = $.clock.every(60_000, () => void refreshUsage($))
+      usageTimer = $.clock.every(60_000, () => void refreshUsage($, always7d))
       if (await read($, REQ)) {
         startTicker($)
         scheduleSettle($)
@@ -277,7 +284,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    usageText = formatStatus(e.rateLimits, e.cost, await $.clock.now())
+    usageText = formatStatus(e.rateLimits, e.cost, await $.clock.now(), always7d)
     await paint($)
     return next(e)
   })
