@@ -33,7 +33,7 @@ Needs a Claude Code version with hooks modules (mods), and `python3` on the PATH
 | Option | Default | Effect |
 | --- | --- | --- |
 | `always7d` | `false` | Always show the 7d limit as `7d`, paced over the whole week, on weekdays too |
-| `graphicalBars` | `false` | In VS Code and the desktop app, draw the limits as a graphical row above the prompt: blue is use up to the even pace, orange is use ahead of it, the line is the pace. The timer and cost stay in the status line, and terminals keep the text bars |
+| `graphicalBars` | `false` | In VS Code and the desktop app, replace the status text with a row above the prompt: the timer, the limits as graphical bars, and the cost. Blue is use up to the even pace, orange is use ahead of it, the line is the pace. Terminals keep the text; while a terminal or phone is attached to the session, the text shows everywhere |
 
 Set them in the `/config` menu, or in `~/.claude/settings.json`:
 

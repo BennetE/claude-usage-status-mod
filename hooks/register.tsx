@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, RenderSurface, SessionCost, SessionRateLimit, Timer } from 'claude-code'
 import { atom, memberOf, read, update } from 'claude-code'
-import type { Limit, Req, Took } from '../types'
+import type { Limit, Req, Row, Took } from '../types'
 
 const WINDOWS: Record<string, { label: string; ms: number }> = {
   five_hour: { label: '5h', ms: 5 * 3_600_000 },
@@ -23,7 +23,7 @@ const PENDING_TTL_MS = 60_000
 
 const REQ = atom({ plugin: 'usage-status', key: 'req' } as const, null, { shape: 'req-v2' })
 // What the graphical row draws; stays empty without `graphicalBars`.
-const LIMITS = atom({ plugin: 'usage-status', key: 'limits' } as const, [], { shape: 'limits-v1' })
+const ROW = atom({ plugin: 'usage-status', key: 'row' } as const, { limits: [] }, { shape: 'row-v1' })
 const TOOK = { plugin: 'usage-status', key: 'took' } as const
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -107,6 +107,8 @@ export const paceOf = (
   return { label, elapsed: 1 - (reset - now) / ms }
 }
 
+const formatCost = (cost: SessionCost) => `$${cost.usd.toFixed(2)}`
+
 export const formatStatus = (
   rateLimits: SessionRateLimit[],
   cost: SessionCost | undefined,
@@ -123,7 +125,7 @@ export const formatStatus = (
       })
       .join(' · '))
   }
-  if (cost) parts.push(`$${cost.usd.toFixed(2)}`)
+  if (cost) parts.push(formatCost(cost))
   return parts.length > 0 ? parts.join(GROUPS) : undefined
 }
 
@@ -175,6 +177,9 @@ const howOf = (reason: string | undefined): Took['how'] =>
   reason === 'aborted' ? 'interrupted' : reason === 'error' || reason === 'refusal' ? 'error' : 'done'
 
 let usageText: string | undefined
+// The row's part of the usage, set with `graphicalBars` alone.
+let rowUsage: Omit<Row, 'timer'> | undefined
+let isRowEnough = false
 let lastMs: number | undefined
 let ticker: Timer | undefined
 let usageTimer: Timer | undefined
@@ -190,7 +195,12 @@ const quietly = async (work: () => Promise<unknown>) => {
 
 const paint = async ($: EngineInterface) => {
   const req = await read($, REQ)
-  const parts = [formatTimer(req, lastMs, await $.clock.now()), usageText].filter(Boolean)
+  const timer = formatTimer(req, lastMs, await $.clock.now())
+  if (rowUsage) {
+    const row: Row = timer === undefined ? rowUsage : { ...rowUsage, timer }
+    await update($, ROW, () => row)
+  }
+  const parts = isRowEnough ? [] : [timer, usageText].filter(Boolean)
   $.ui.status(parts.length > 0 ? parts.join(GROUPS) : undefined)
 }
 
@@ -306,11 +316,14 @@ const showUsage = async (
   { always7d, graphicalBars }: Options,
 ) => {
   const now = await $.clock.now()
-  // The status text is one for all surfaces, so it gives up the limits only when each of them draws the row.
-  const surfaces = graphicalBars ? await $.session.surfaces() : []
-  const isRowEnough = surfaces.length > 0 && surfaces.every(isGraphical)
-  usageText = formatStatus(isRowEnough ? [] : rateLimits, cost, now, always7d)
-  if (graphicalBars) await update($, LIMITS, () => limitsOf(rateLimits, now, always7d))
+  usageText = formatStatus(rateLimits, cost, now, always7d)
+  if (graphicalBars) {
+    // The status text is one for all surfaces, so it is hidden only when each of them draws the row.
+    const surfaces = await $.session.surfaces()
+    isRowEnough = surfaces.length > 0 && surfaces.every(isGraphical)
+    const limits = limitsOf(rateLimits, now, always7d)
+    rowUsage = cost ? { limits, cost: formatCost(cost) } : { limits }
+  }
   await paint($)
 }
 
@@ -367,11 +380,12 @@ export const register: Register = (on, config) => {
 
     on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
       if ((e.surface !== 'vscode' && e.surface !== 'desktop') || e.props.hasSurvey) return next(e)
-      const limits = await read($, LIMITS)
-      if (limits.length === 0) return next(e)
+      const { timer, limits, cost } = await read($, ROW)
+      if (!timer && limits.length === 0 && !cost) return next(e)
       const { Box, Svg, Text } = $.ui.resolve(e)
       return (
-        <Box columnGap={3} flexWrap="wrap">
+        <Box columnGap={3} flexWrap="wrap" alignItems="center">
+          {timer ? <Text dimColor size="footnote" tabular>{timer}</Text> : null}
           {limits.map(l => (
             <Box gap={1} alignItems="center">
               <Text dimColor size="footnote">{l.label}</Text>
@@ -384,6 +398,7 @@ export const register: Register = (on, config) => {
               <Text dimColor size="footnote" tabular>{percent(l.used)}</Text>
             </Box>
           ))}
+          {cost ? <Text dimColor size="footnote" tabular>{cost}</Text> : null}
         </Box>
       )
     })

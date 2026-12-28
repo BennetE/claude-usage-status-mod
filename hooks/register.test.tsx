@@ -188,23 +188,25 @@ const drawBand = async ($: any, surface: RenderSurface) => {
 }
 
 for (const surface of ['vscode', 'desktop'] as const) {
-  test(`graphicalBars moves the limits to a row above the prompt on ${surface}`, { options: { graphicalBars: true } }, async ($, on) => {
-    const { last } = engine($, on, {}, LIMITS, [surface])
+  test(`graphicalBars moves everything to a row above the prompt on ${surface}`, { options: { graphicalBars: true } }, async ($, on) => {
+    const { clock, send, last } = engine($, on, {}, LIMITS, [surface])
     await $.session.start(START)
-    expect(last()).toBe('$0.00')
+    await send('go', 't1')
+    await clock.advance(5_000)
+    expect(last()).toBe(undefined)
     expect(await drawBand($, surface)).toEqual({
       // The last is the stand-in engine's own row.
-      texts: ['5h', '42%', '5d', '18%', 'AbovePrompt'],
+      texts: ['⏱ 5s', '5h', '42%', '5d', '18%', '$0.00', 'AbovePrompt'],
       svgs: ['5h limit: 42% used, even pace 31%', expect.stringMatching(/^5d limit: 18% used, even pace \d+%$/)],
     })
   })
 }
 
-test('graphicalBars keeps the limits in the text while a terminal is attached', { options: { graphicalBars: true } }, async ($, on) => {
+test('graphicalBars keeps the status text while a terminal is attached', { options: { graphicalBars: true } }, async ($, on) => {
   const surfaces: RenderSurface[] = ['vscode']
   const { last } = engine($, on, {}, LIMITS, surfaces)
   await $.session.start(START)
-  expect(last()).toBe('$0.00')
+  expect(last()).toBe(undefined)
   surfaces.unshift('terminal')
   await $.session.attach({ surface: 'terminal', clientId: 'c' })
   expect(last()).toMatch(/^5h /)
