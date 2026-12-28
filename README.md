@@ -3,13 +3,13 @@
 A Claude Code mod for the status line:
 
 - a live timer for the running request, and each finished request's duration under its last reply
-- the 5h and 7d plan limits as bars, with a `┊` marker where even use of the window would be by now
+- the 5h and 7d plan limits as bars, with a `┊` marker where even use of the window would be by now; fill to the right of it is use ahead of that pace
 - the session cost
 
 On weekdays (Mon 00:00 – Fri 17:00, local time) the 7d limit is shown as `5d` and paced over the working time in its window, weekends left out. On a worked weekend it shows `7d`, paced over the whole week. To always show `7d`, see [Options](#options).
 
 ```
-⏱ 1m12s  │  5h ███┊█▎░░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40
+⏱ 1m12s  │  5h ███▏┊█▏░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40
 ```
 
 ## Install

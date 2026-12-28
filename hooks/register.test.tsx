@@ -80,7 +80,7 @@ const lineUnder = async ($: any, component: 'AssistantMessage' | 'UserMessage', 
 const START = { cwd: '/', surface: 'vscode', isInteractive: true } as const
 
 test('formats both limits with bars and pace markers, then the cost', () => {
-  expect(formatStatus(LIMITS, { usd: 2.4 }, NOW)).toBe('5h ███┊█▎░░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40')
+  expect(formatStatus(LIMITS, { usd: 2.4 }, NOW)).toBe('5h ███▏┊█▏░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40')
   expect(formatStatus([{ kind: 'five_hour', percentUsed: 3 }], undefined, NOW)).toBe('5h ▎░░░░░░░░░ 3%')
   expect(formatStatus([], undefined, NOW)).toBe(undefined)
 })
@@ -91,6 +91,29 @@ test('fills the bar in eighths and marks the pace', () => {
   expect(usageBar(75, 0.6)).toBe('██████┊█▌░░')
   expect(usageBar(97, 0.6)).toBe('██████┊███▊')
   expect(usageBar(130, 1.2)).toBe('██████████┊')
+})
+
+test('the fill is cut at the exact pace', () => {
+  expect(usageBar(46, 0.44)).toBe('████▍┊▎░░░░')
+  expect(usageBar(42, 0.44)).toBe('████▎┊░░░░░')
+  expect(usageBar(44, 0.44)).toBe('████▍┊░░░░░')
+  expect(usageBar(20, 0.44)).toBe('██░░┊░░░░░░')
+  expect(usageBar(100, 0.95)).toBe('█████████┊█')
+})
+
+test('the marker is on the right side of the fill, and the bar keeps its width and fill', () => {
+  const eighths = (s: string) => [...s].reduce((n, c) => n + (c === '█' ? 8 : '▏▎▍▌▋▊▉'.indexOf(c) + 1), 0)
+  for (let used = 0; used <= 100; used++) {
+    for (let pace = 0; pace <= 100; pace++) {
+      const bar = usageBar(used, pace / 100)
+      const [left, right] = bar.split('┊') as [string, string]
+      const u = Math.round(used * 0.8)
+      const p = Math.round(pace * 0.8)
+      expect(bar.length).toBe(11)
+      expect(eighths(left) + eighths(right)).toBe(u)
+      expect(eighths(right) > 0).toBe(u > p)
+    }
+  }
 })
 
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime()

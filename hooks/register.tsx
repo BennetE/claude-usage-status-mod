@@ -33,15 +33,26 @@ export const fmtDuration = (ms: number): string => {
   return m < 60 ? `${m}m${pad(s % 60)}s` : `${Math.floor(m / 60)}h${pad(m % 60)}m`
 }
 
+const toEighths = (share: number) => Math.round(Math.min(Math.max(share, 0), 1) * BAR_CELLS * 8)
+
+const fill = (eighths: number, cells: number) =>
+  ('█'.repeat(Math.floor(eighths / 8)) + (eighths % 8 ? EIGHTHS[(eighths % 8) - 1] : '')).padEnd(cells, '░')
+
 // Fill in eighths of a cell; `┊` sits where using the window evenly would be by now.
+// The marker itself can only stand between cells, so the fill is cut at the exact pace:
+// what is right of the marker is the use ahead of it, and use behind it never passes the marker.
 export const usageBar = (percentUsed: number, elapsed: number | undefined) => {
-  const eighths = Math.round((Math.min(Math.max(percentUsed, 0), 100) / 100) * BAR_CELLS * 8)
-  const full = Math.floor(eighths / 8)
-  let bar = '█'.repeat(full) + (eighths % 8 ? EIGHTHS[(eighths % 8) - 1] : '')
-  bar += '░'.repeat(BAR_CELLS - bar.length)
-  if (elapsed === undefined) return bar
-  const at = Math.round(Math.min(Math.max(elapsed, 0), 1) * BAR_CELLS)
-  return `${bar.slice(0, at)}┊${bar.slice(at)}`
+  const used = toEighths(percentUsed / 100)
+  if (elapsed === undefined) return fill(used, BAR_CELLS)
+  const pace = toEighths(elapsed)
+  let left = Math.min(used, pace)
+  let at = used > pace ? Math.ceil(pace / 8) : Math.max(Math.round(pace / 8), Math.ceil(used / 8))
+  // The cut leaves part of a cell empty; near a full bar the rest no longer fits, so cut at the cell before.
+  if (used - left > (BAR_CELLS - at) * 8) {
+    at = Math.floor(pace / 8)
+    left = at * 8
+  }
+  return `${fill(left, at)}┊${fill(used - left, BAR_CELLS - at)}`
 }
 
 const WORK_WEEK_END_HOUR = 17
