@@ -133,7 +133,7 @@ export const formatStatus = (
 const USED = '#3987e5'
 const AHEAD = '#e0632f'
 const PACE = '#8c8c8c'
-const SVG_WIDTH = 140
+const SVG_WIDTH = 112
 const SVG_HEIGHT = 14
 const TRACK = { y: 4, height: 6 }
 

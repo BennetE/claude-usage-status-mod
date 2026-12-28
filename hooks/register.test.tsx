@@ -167,13 +167,13 @@ const rects = (svg: string) =>
 
 test('the graphical bar puts the pace line and the use ahead of it at their exact place', () => {
   expect(rects(usageSvg({ label: '5h', used: 0.5, pace: 0.4 }))).toEqual([
-    [0, 140, '#3987e5'], [0, 56, '#3987e5'], [56, 14, '#e0632f'], [55, 2, '#8c8c8c'],
+    [0, 112, '#3987e5'], [0, 44.8, '#3987e5'], [44.8, 11.2, '#e0632f'], [43.8, 2, '#8c8c8c'],
   ])
   expect(rects(usageSvg({ label: '5h', used: 0.2, pace: 0.43 }))).toEqual([
-    [0, 140, '#3987e5'], [0, 28, '#3987e5'], [59.2, 2, '#8c8c8c'],
+    [0, 112, '#3987e5'], [0, 22.4, '#3987e5'], [47.16, 2, '#8c8c8c'],
   ])
-  expect(rects(usageSvg({ label: '5h', used: 0 }))).toEqual([[0, 140, '#3987e5']])
-  expect(rects(usageSvg({ label: '5h', used: 1, pace: 1 })).at(-1)).toEqual([138, 2, '#8c8c8c'])
+  expect(rects(usageSvg({ label: '5h', used: 0 }))).toEqual([[0, 112, '#3987e5']])
+  expect(rects(usageSvg({ label: '5h', used: 1, pace: 1 })).at(-1)).toEqual([110, 2, '#8c8c8c'])
 })
 
 const BAND = { plugin: 'usage-status', component: 'AbovePrompt' } as const
