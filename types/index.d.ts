@@ -24,6 +24,7 @@ declare module 'claude-code' {
     'usage-status': {
       req: Shaped<Req | null>
       took: StateFamily<Took>
+      last: Shaped<number | null>
       row: Shaped<Row>
     }
   }

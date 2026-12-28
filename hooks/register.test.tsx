@@ -68,10 +68,10 @@ const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits
   return { clock, send, notify, stopped, last: () => status.at(-1) }
 }
 
-const lineUnder = async ($: any, component: 'AssistantMessage' | 'UserMessage', requestId: string) => {
+const lineUnder = async ($: any, component: 'AssistantMessage' | 'UserMessage', requestId: string, reply = 'reply') => {
   const props =
     component === 'AssistantMessage'
-      ? { text: 'reply', isFirstOfReply: true }
+      ? { text: reply, isFirstOfReply: true }
       : { text: 'prompt', origin: PERSON, isExpanded: false }
   const ui = await $.ui.mount({ plugin: 'usage-status', component, requestId, surface: 'vscode', props })
   const text = (await ui.find({ type: 'Text', text: /⏱/ }))?.text
@@ -329,6 +329,94 @@ test('VS Code draws a reply under its row uuid with a u in front', async ($, on)
   await clock.advance(1_000)
 
   expect(await lineUnder($, 'AssistantMessage', 'u2dc80100-287d-4503-b9cf-96deca1b8129')).toBe('⏱ 4s')
+})
+
+test('VS Code draws a reply it streamed under its API message id', async ($, on) => {
+  const { clock, send, stopped } = engine($, on)
+  await $.session.start(START)
+  const answer = async (turn: string, uuid: string, text: string, seconds: number) => {
+    await send('go', turn)
+    await clock.advance(seconds * 1_000)
+    await $.session.append(row('response', uuid, text))
+    await $.turn.complete(done(turn))
+    stopped()
+    await clock.advance(1_000)
+  }
+
+  // Drawn before its request ends, with the same words as an earlier reply, and only after its request ended.
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_1:0', 'Done.')).toBe(undefined)
+  await answer('t1', 'm1', 'Done.', 4)
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_1:0', 'Done.')).toBe('⏱ 4s')
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_2:1', 'Done.')).toBe(undefined)
+  await answer('t2', 'm2', 'Done.', 7)
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_2:1', 'Done.')).toBe('⏱ 7s')
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_1:0', 'Done.')).toBe('⏱ 4s')
+  await answer('t3', 'm3', 'Late.\n', 9)
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_3:0', 'Late.')).toBe('⏱ 9s')
+  expect(await lineUnder($, 'AssistantMessage', 'bmsg_4:0', 'Other.')).toBe(undefined)
+})
+
+test('a drawn reply is drawn again when its request ends', async ($, on) => {
+  const { clock, send, stopped } = engine($, on)
+  await $.session.start(START)
+  await send('go', 't1')
+  const ui = await $.ui.mount({
+    plugin: 'usage-status', component: 'AssistantMessage', requestId: 'bmsg_1:0', surface: 'vscode',
+    props: { text: 'Hi.', isFirstOfReply: true },
+  })
+  await clock.advance(3_000)
+  await $.session.append(row('response', 'm1', 'Hi.'))
+  await $.turn.complete(done('t1'))
+  stopped()
+  await clock.advance(1_000)
+  expect((await ui.find({ type: 'Text', text: /⏱/ }))?.text).toBe('⏱ 3s')
+  await ui.unmount()
+})
+
+test('a follow-up request waits for the workflow an earlier one started', async ($, on) => {
+  const { clock, send, notify, stopped, last } = engine($, on)
+  await $.session.start(START)
+  const running = [{ id: 'w1', type: 'workflow' }, { id: 'dev-server', type: 'shell' }]
+  await send('go', 't1')
+  await $.turn.complete(done('t1'))
+  stopped(running)
+  await clock.advance(20_000)
+
+  await send('and?', 't2')
+  await clock.advance(5_000)
+  await $.turn.complete(done('t2'))
+  stopped(running)
+  await clock.advance(10_000)
+  expect(last()).toMatch(/^⏱ 15s bg/)
+
+  await notify('t3')
+  await clock.advance(5_000)
+  expect(last()).toMatch(/^⏱ 20s(?! bg)/)
+  await $.turn.complete(done('t3'))
+  stopped([{ id: 'dev-server', type: 'shell' }])
+  await clock.advance(1_000)
+  expect(last()).toMatch(/^⏱ last 20s/)
+})
+
+test('work woken by a finished task after its request closed is timed', async ($, on) => {
+  const { clock, notify, stopped, last } = engine($, on)
+  await $.session.start(START)
+  await notify('t1')
+  await clock.advance(6_000)
+  expect(last()).toMatch(/^⏱ 6s/)
+  await $.session.append(row('response', 'm1', 'the tests passed'))
+  await $.turn.complete(done('t1'))
+  stopped()
+  await clock.advance(1_000)
+  expect(last()).toMatch(/^⏱ last 6s/)
+  expect(await lineUnder($, 'AssistantMessage', 'm1')).toBe('⏱ 6s')
+})
+
+test('the last duration is kept when the mod reloads', async ($, on) => {
+  const { last } = engine($, on)
+  on('state.get', { plugin: 'usage-status', key: 'last' }, () => ({ value: { value: { shape: 'last-v1', value: 12_000 }, version: 1 } }))
+  await $.session.start(START)
+  expect(last()).toMatch(/^⏱ last 12s/)
 })
 
 test('a duration an earlier session stored is drawn', async ($, on) => {

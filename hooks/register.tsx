@@ -17,6 +17,9 @@ const SETTLE_MS = 500
 const NO_STOP_MS = 3000
 const RECHECK_MS = 10_000
 const KEEP_DURATIONS = 500
+// Work that ends by itself and wakes Claude, so a later request waits for it too. A shell may be a dev server.
+const CARRIED = new Set(['subagent', 'workflow'])
+const KEEP_ROWS = 200
 const RUNNING = new Set(['pending', 'running', 'waiting'])
 // A prompt that started no turn (a local slash command) must not time a later scheduled turn.
 const PENDING_TTL_MS = 60_000
@@ -24,6 +27,8 @@ const PENDING_TTL_MS = 60_000
 const REQ = atom({ plugin: 'usage-status', key: 'req' } as const, null, { shape: 'req-v2' })
 // What the graphical row draws; stays empty without `graphicalBars`.
 const ROW = atom({ plugin: 'usage-status', key: 'row' } as const, { limits: [] }, { shape: 'row-v1' })
+// The last request's duration, kept through a reload of the mod.
+const LAST = atom({ plugin: 'usage-status', key: 'last' } as const, null, { shape: 'last-v1' })
 const TOOK = { plugin: 'usage-status', key: 'took' } as const
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -184,8 +189,12 @@ let lastMs: number | undefined
 let ticker: Timer | undefined
 let usageTimer: Timer | undefined
 let settleTimer: Timer | undefined
-let pending: { t0: number; promptId?: string } | undefined
+let pending: { t0: number; promptId?: string; isWake?: true } | undefined
 const stored = new Map<string, Took | null>()
+let lastReply: { uuid: string; text: string } | undefined
+// VS Code names a reply it streamed by its API message id, which no event carries, so its text finds it.
+const liveRows = new Map<string, string>()
+let unplaced: { text: string; took: Took }[] = []
 
 const quietly = async (work: () => Promise<unknown>) => {
   try {
@@ -213,14 +222,38 @@ const stopTicker = () => {
   ticker = undefined
 }
 
+const isLiveRow = (requestId: string) => /^b.+:\d+/.test(requestId)
+
+const noteLiveRow = (requestId: string, text: string) => {
+  liveRows.delete(requestId)
+  liveRows.set(requestId, text.trim())
+  if (liveRows.size > KEEP_ROWS) liveRows.delete(liveRows.keys().next().value!)
+  const at = stored.get(requestId) ? -1 : unplaced.findIndex(u => u.text === text.trim())
+  if (at >= 0) stored.set(requestId, unplaced.splice(at, 1)[0]!.took)
+}
+
+const placeLive = async ($: EngineInterface, uuid: string, took: Took) => {
+  if (lastReply?.uuid !== uuid) return
+  const { text } = lastReply
+  const row = [...liveRows].reverse().find(([id, t]) => t === text && !stored.get(id))?.[0]
+  if (row === undefined) {
+    unplaced = [...unplaced, { text, took }].slice(-20)
+    return
+  }
+  stored.set(row, took)
+  await $.state.set({ ...TOOK, id: row }, took)
+}
+
 const record = async ($: EngineInterface, req: Req, end: number, how: Took['how']) => {
   const took: Took = { ms: Math.max(0, end - req.t0), how }
   const anchor = req.replyId ?? req.promptId
   lastMs = took.ms
+  await update($, LAST, () => took.ms)
   if (!anchor) return
   stored.set(anchor, took)
   await $.state.set({ ...TOOK, id: anchor }, took)
   await $.store.set(`t:${anchor}`, { ...took, at: end })
+  if (anchor === req.replyId) await placeLive($, anchor, took)
 }
 
 const close = async ($: EngineInterface, req: Req, end: number, how: Took['how']) => {
@@ -284,13 +317,17 @@ const readStop = async ($: EngineInterface): Promise<StopSnapshot | undefined> =
 const taskIds = (snap: StopSnapshot | undefined) =>
   (snap?.tasks ?? []).filter(t => t.type !== 'monitor').map(t => t.id)
 
-// VS Code draws a message under its transcript row uuid with a `u` in front.
+// What already runs as a request starts and must not hold it open.
+const baselineOf = (snap: StopSnapshot | undefined) =>
+  (snap?.tasks ?? []).filter(t => !CARRIED.has(t.type)).map(t => t.id)
+
+// VS Code draws a message it loaded under its transcript row uuid with a `u` in front.
 export const rowId = (requestId: string) => (/^u[0-9a-f]{8}-/.test(requestId) ? requestId.slice(1) : requestId)
 
 const tookFor = async ($: EngineInterface, id: string): Promise<Took | undefined> => {
   const live = await read($, memberOf(TOOK, { requestId: id }))
   if (live) return live
-  if (!stored.has(id)) {
+  if (!stored.has(id) && !isLiveRow(id)) {
     const saved = (await $.store.get(`t:${id}`)) as (Took & { at: number }) | undefined
     stored.set(id, saved ? { ms: saved.ms, how: saved.how } : null)
   }
@@ -337,6 +374,7 @@ export const register: Register = (on, config) => {
 
   on('session.start', async ($, e, next) => {
     await quietly(async () => {
+      lastMs ??= (await read($, LAST)) ?? undefined
       await refreshUsage($, options)
       // session.measure doesn't fire while idle, so the pace markers need their own tick.
       usageTimer?.cancel()
@@ -414,9 +452,14 @@ export const register: Register = (on, config) => {
         const joins = e.turnId !== undefined && !!req?.mainOpen.includes(e.turnId)
         if (!joins) pending = { t0 }
       })
+    } else if (e.origin.kind === 'task-notification' && e.turnId === undefined) {
+      // Finished background work wakes Claude: a request of its own, unless one is still open.
+      await quietly(async () => {
+        pending ??= { t0: await $.clock.now(), isWake: true }
+      })
     }
     const result = await next(e)
-    if (isPerson && result.drop !== undefined) pending = undefined
+    if (result.drop !== undefined && (isPerson || pending?.isWake)) pending = undefined
     return result
   })
 
@@ -426,12 +469,12 @@ export const register: Register = (on, config) => {
         const now = await $.clock.now()
         const p = pending && now - pending.t0 < PENDING_TTL_MS ? pending : undefined
         pending = undefined
-        const baseline = p ? taskIds(await readStop($)) : []
+        const baseline = p ? baselineOf(await readStop($)) : []
         const opened = (q: { t0: number; promptId?: string }): Req =>
           ({ t0: q.t0, mainOpen: [e.turnId], lastMainStart: now, baseline, tasks: [], promptId: q.promptId })
         let superseded: Req | undefined
         const req = await update($, REQ, r => {
-          superseded = p && r && r.mainOpen.length === 0 ? r : undefined
+          superseded = p && !p.isWake && r && r.mainOpen.length === 0 ? r : undefined
           if (superseded) return opened(p!)
           if (r) return { ...r, mainOpen: [...r.mainOpen, e.turnId], lastMainStart: now }
           return p ? opened(p) : null
@@ -469,6 +512,8 @@ export const register: Register = (on, config) => {
     await quietly(async () => {
       if (e.door === 'response' && e.message.content.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '')) {
         if (!(await read($, REQ))) return
+        const text = e.message.content.flatMap(b => (b.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
+        lastReply = { uuid: e.uuid, text: text.join('\n\n').trim() }
         await update($, REQ, r => r && { ...r, replyId: e.uuid })
       } else if (e.door === 'prompt') {
         if (pending && !pending.promptId) pending.promptId = e.uuid
@@ -480,6 +525,7 @@ export const register: Register = (on, config) => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const drawn = await next(e)
     if (e.props.isSummary) return drawn
+    if (isLiveRow(e.requestId)) noteLiveRow(e.requestId, e.props.text)
     const took = await tookFor($, rowId(e.requestId))
     if (!took) return drawn
     const { Box, Text } = $.ui.resolve(e)
