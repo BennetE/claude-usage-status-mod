@@ -14,7 +14,8 @@ export type Req = {
 export type Took = { ms: number; how: 'done' | 'interrupted' | 'error' | 'superseded' }
 
 // One plan limit as the graphical row draws it: both shares from 0 to 1.
-export type Limit = { label: string; used: number; pace?: number }
+// `isOld`: read a while ago, so more may be used by now.
+export type Limit = { label: string; used: number; pace?: number; isOld?: true }
 
 // What the graphical row shows.
 export type Row = { timer?: string; limits: Limit[]; cost?: string }

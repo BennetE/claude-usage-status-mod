@@ -38,6 +38,7 @@ const engine = ($: any, on: On, stored: Record<string, unknown> = {}, rateLimits
   on('agent.list', () => ({ value: [] }))
   on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits, cost: { usd: 0 } } }))
   on('session.surfaces', () => ({ value: surfaces }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.attach', (_, e) => ({ clientId: e.clientId }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', async (_, e) => {
@@ -211,6 +212,60 @@ test('graphicalBars keeps the status text while a terminal is attached', { optio
   await $.session.attach({ surface: 'terminal', clientId: 'c' })
   expect(last()).toMatch(/^5h /)
   expect((await drawBand($, 'terminal')).texts).toEqual(['AbovePrompt'])
+})
+
+const MIN = 60_000
+const measured = ($: any, rateLimits: typeof LIMITS) =>
+  $.session.measure({ context: { window: 1_000_000 }, rateLimits, cost: { usd: 0 }, changed: ['rateLimits'] })
+
+test('a reloaded session shows the newest saved limits', { options: { graphicalBars: true } }, async ($, on) => {
+  const { clock } = engine($, on, { limits: { at: NOW - 5 * MIN, limits: LIMITS } }, [], ['vscode'])
+  await $.session.start(START)
+  expect((await drawBand($, 'vscode')).texts.slice(0, 4)).toEqual(['5h', '42%', '5d', '18%'])
+
+  await clock.advance(6 * MIN)
+  const old = await drawBand($, 'vscode')
+  expect(old.texts.slice(0, 4)).toEqual(['5h', '~42%', '5d', '~18%'])
+  expect(old.svgs[0]).toMatch(/^5h limit: 42% used at the last reading, even pace \d+%$/)
+
+  // The 5h window resets at 14:00, the 7d one days later.
+  await clock.advance(4 * 60 * MIN)
+  expect((await drawBand($, 'vscode')).texts.slice(0, 2)).toEqual(['5d', '~18%'])
+
+  await measured($, [{ kind: 'five_hour', percentUsed: 3, resetsAt: '2026-10-27T19:00:00Z' }])
+  expect((await drawBand($, 'vscode')).texts.slice(0, 2)).toEqual(['5h', '3%'])
+})
+
+test('the status text marks an old reading', async ($, on) => {
+  const { last } = engine($, on, { limits: { at: NOW - 11 * MIN, limits: LIMITS } })
+  await $.session.start(START)
+  expect(last()).toMatch(/^5h \S+ ~42% · 5d \S+ ~18%/)
+})
+
+test('an idle session follows a newer reading of another one, and never an older', async ($, on) => {
+  const other = (percentUsed: number, at: number) => ({ at, limits: [{ ...LIMITS[0]!, percentUsed }] })
+  let shared: unknown = other(60, NOW - MIN)
+  on('store.get', { key: 'limits' }, () => ({ value: shared }))
+  const { clock, last } = engine($, on, {}, LIMITS)
+  await $.session.start(START)
+  await measured($, LIMITS)
+  expect(last()).toMatch(/^5h \S+ 42%/)
+
+  await clock.advance(5 * MIN)
+  expect(last()).toMatch(/^5h \S+ 42%/)
+  shared = other(70, NOW + 5 * MIN)
+  await clock.advance(MIN)
+  expect(last()).toMatch(/^5h \S+ 70%/)
+})
+
+test('a reading is saved for the other sessions, one without limits is not', async ($, on) => {
+  const saved: unknown[] = []
+  on('store.set', { key: 'limits' }, (_, e) => (saved.push(e.value), { value: undefined }))
+  engine($, on)
+  await $.session.start(START)
+  await measured($, LIMITS)
+  await measured($, [])
+  expect(saved).toEqual([{ at: NOW, limits: LIMITS }])
 })
 
 test('without graphicalBars nothing is drawn above the prompt', async ($, on) => {

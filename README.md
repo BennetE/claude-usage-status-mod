@@ -12,6 +12,8 @@ On weekdays (Mon 00:00 – Fri 17:00, local time) the 7d limit is shown as `5d` 
 ⏱ 1m12s  │  5h ███▏┊█▏░░░░ 42% · 5d █▊░░┊░░░░░░ 18%  │  $2.40
 ```
 
+Claude Code learns the limits only from a reply. The sessions on a machine share their newest reading, so a new, reloaded or idle one shows it too, within a minute. A reading older than 10 minutes is marked `~42%`, and a window that has reset since is left out.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:

@@ -7,6 +7,10 @@ const WINDOWS: Record<string, { label: string; ms: number }> = {
   seven_day: { label: '7d', ms: 7 * 86_400_000 },
 }
 const BAR_CELLS = 10
+const LIMITS_KEY = 'limits'
+// A reading older than this is marked: more may be used by now, on claude.ai or another device.
+const OLD_MS = 10 * 60_000
+const OLD_MARK = '~'
 const EIGHTHS = '▏▎▍▌▋▊▉'
 const GROUPS = '  │  '
 const MACHINE_ORIGINS = new Set([
@@ -119,6 +123,7 @@ export const formatStatus = (
   cost: SessionCost | undefined,
   now: number,
   always7d = false,
+  isOld = false,
 ): string | undefined => {
   const parts: string[] = []
   const limits = rateLimits.filter(l => l.kind in WINDOWS)
@@ -126,7 +131,7 @@ export const formatStatus = (
     parts.push(limits
       .map(l => {
         const { label, elapsed } = paceOf(l, now, always7d)
-        return `${label} ${usageBar(l.percentUsed, elapsed)} ${Math.round(l.percentUsed)}%`
+        return `${label} ${usageBar(l.percentUsed, elapsed)} ${isOld ? OLD_MARK : ''}${Math.round(l.percentUsed)}%`
       })
       .join(' · '))
   }
@@ -142,11 +147,16 @@ const SVG_WIDTH = 112
 const SVG_HEIGHT = 14
 const TRACK = { y: 4, height: 6 }
 
-export const limitsOf = (rateLimits: SessionRateLimit[], now: number, always7d = false): Limit[] =>
+export const limitsOf = (rateLimits: SessionRateLimit[], now: number, always7d = false, isOld = false): Limit[] =>
   rateLimits.filter(l => l.kind in WINDOWS).map(l => {
     const { label, elapsed } = paceOf(l, now, always7d)
     const used = Math.min(Math.max(l.percentUsed / 100, 0), 1)
-    return elapsed === undefined ? { label, used } : { label, used, pace: Math.min(Math.max(elapsed, 0), 1) }
+    return {
+      label,
+      used,
+      ...(elapsed !== undefined && { pace: Math.min(Math.max(elapsed, 0), 1) }),
+      ...(isOld && { isOld }),
+    }
   })
 
 // The use up to the pace, the use ahead of it in a second color, and a line at the pace.
@@ -346,6 +356,23 @@ const prune = async ($: EngineInterface) => {
 
 type Options = { always7d: boolean; graphicalBars: boolean }
 
+type Reading = { at: number; limits: SessionRateLimit[] }
+
+// This session's own last reading.
+let own: Reading | undefined
+
+// The engine knows the limits only from this session's replies. The store holds the newest reading of all
+// sessions: a reloaded session starts from it, and an idle one follows what the others use.
+const newestReading = async ($: EngineInterface, rateLimits: SessionRateLimit[], now: number): Promise<Reading> => {
+  let saved: Reading | undefined
+  await quietly(async () => {
+    saved = (await $.store.get(LIMITS_KEY)) as Reading | undefined
+  })
+  const newest = saved && (!own || saved.at > own.at) ? saved : own ?? { at: now, limits: rateLimits }
+  // What is used of a window that has reset since is unknown.
+  return { ...newest, limits: newest.limits.filter(l => !(l.resetsAt && Date.parse(l.resetsAt) <= now)) }
+}
+
 const showUsage = async (
   $: EngineInterface,
   rateLimits: SessionRateLimit[],
@@ -353,12 +380,14 @@ const showUsage = async (
   { always7d, graphicalBars }: Options,
 ) => {
   const now = await $.clock.now()
-  usageText = formatStatus(rateLimits, cost, now, always7d)
+  const reading = await newestReading($, rateLimits, now)
+  const isOld = now - reading.at > OLD_MS
+  usageText = formatStatus(reading.limits, cost, now, always7d, isOld)
   if (graphicalBars) {
     // The status text is one for all surfaces, so it is hidden only when each of them draws the row.
     const surfaces = await $.session.surfaces()
     isRowEnough = surfaces.length > 0 && surfaces.every(isGraphical)
-    const limits = limitsOf(rateLimits, now, always7d)
+    const limits = limitsOf(reading.limits, now, always7d, isOld)
     rowUsage = cost ? { limits, cost: formatCost(cost) } : { limits }
   }
   await paint($)
@@ -399,6 +428,11 @@ export const register: Register = (on, config) => {
   })
 
   on('session.measure', async ($, e, next) => {
+    await quietly(async () => {
+      if (e.rateLimits.length === 0) return
+      own = { at: await $.clock.now(), limits: e.rateLimits }
+      await $.store.set(LIMITS_KEY, own)
+    })
     await showUsage($, e.rateLimits, e.cost, options)
     return next(e)
   })
@@ -429,11 +463,11 @@ export const register: Register = (on, config) => {
               <Text dimColor size="footnote">{l.label}</Text>
               <Svg
                 source={usageSvg(l)}
-                alt={`${l.label} limit: ${percent(l.used)} used${l.pace === undefined ? '' : `, even pace ${percent(l.pace)}`}`}
+                alt={`${l.label} limit: ${percent(l.used)} used${l.isOld ? ' at the last reading' : ''}${l.pace === undefined ? '' : `, even pace ${percent(l.pace)}`}`}
                 width={SVG_WIDTH}
                 height={SVG_HEIGHT}
               />
-              <Text dimColor size="footnote" tabular>{percent(l.used)}</Text>
+              <Text dimColor size="footnote" tabular>{`${l.isOld ? OLD_MARK : ''}${percent(l.used)}`}</Text>
             </Box>
           ))}
           {cost ? <Text dimColor size="footnote" tabular>{cost}</Text> : null}
